@@ -196,6 +196,7 @@ export const App: React.FC = () => {
   const geoAbortRef = useRef<AbortController | null>(null);
   const recorderRef = useRef<ReelRecorder | null>(null);
   const finaleHoldRef = useRef<number | null>(null);
+  const recStartedAtRef = useRef<number>(0);
 
   const [isMobile, setIsMobile] = useState(() =>
     typeof window !== 'undefined' ? window.innerWidth < 768 : false
@@ -211,6 +212,7 @@ export const App: React.FC = () => {
   const [importError, setImportError] = useState<string | null>(null);
   const [isParsing, setIsParsing] = useState(false);
   const [isRecording, setIsRecording] = useState(false);
+  const [recSeconds, setRecSeconds] = useState(0);
 
   const [geoLabels, setGeoLabels] = useState<Record<string, GeoLabel>>({});
   const [geoStatus, setGeoStatus] = useState<{ done: number; total: number } | null>(null);
@@ -716,6 +718,9 @@ export const App: React.FC = () => {
         lastHudUpdateRef.current = now;
         setSceneIndex(idx);
         setSceneProgress(prog);
+        if (recorderRef.current?.isRecording) {
+          setRecSeconds(recorderRef.current.elapsedSeconds);
+        }
       }
 
       rafRef.current = requestAnimationFrame(tick);
@@ -754,7 +759,8 @@ export const App: React.FC = () => {
       activeSrc?.setData({ type: 'FeatureCollection', features: [] });
       fitAllEvents(events, 65, 1500);
 
-      if (recorderRef.current?.isRecording) {
+      // Guard: only hold+auto-stop if recording has actually been running (>1.5s)
+      if (recorderRef.current?.isRecording && performance.now() - recStartedAtRef.current > 1500) {
         const startedAt = performance.now();
         const holdTick = () => {
           if (!recorderRef.current?.isRecording || !mapRef.current) return;
@@ -775,6 +781,7 @@ export const App: React.FC = () => {
             topCities: stats.topCities,
             topMonth: stats.topMonth,
           });
+          setRecSeconds(recorderRef.current.elapsedSeconds);
           if (performance.now() - startedAt < 2200) {
             finaleHoldRef.current = requestAnimationFrame(holdTick);
           } else {
@@ -793,12 +800,18 @@ export const App: React.FC = () => {
       return;
     }
     try {
+      if (finaleHoldRef.current) {
+        cancelAnimationFrame(finaleHoldRef.current);
+        finaleHoldRef.current = null;
+      }
       const exportVertical = igReelMode || (isMobile && window.innerHeight > window.innerWidth);
       const width = exportVertical ? 1080 : 1920;
       const height = exportVertical ? 1920 : 1080;
       const rec = new ReelRecorder(width, height);
       rec.start(30);
       recorderRef.current = rec;
+      recStartedAtRef.current = performance.now();
+      setRecSeconds(0);
       setIsRecording(true);
       indexRef.current = 0;
       progressRef.current = 0;
@@ -1035,7 +1048,10 @@ export const App: React.FC = () => {
                   title="Stop and save Reel"
                 >
                   <Square className="h-2.5 w-2.5 fill-current" />
-                  <span>{Math.round(progressPct)}%</span>
+                  <span>
+                    {Math.floor(recSeconds / 60)}:{String(recSeconds % 60).padStart(2, '0')} ·{' '}
+                    {Math.round(progressPct)}%
+                  </span>
                 </button>
               </div>
             )}

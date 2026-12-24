@@ -37,12 +37,14 @@ function roundRectPath(
 }
 
 function pickSupportedMime(): { mimeType: string; ext: string } {
+  // Prefer VP9/VP8 WebM or H.264 High Level 4.2 MP4 (NEVER avc1.42E01E Level 3.0 which caps at 720×480!)
   const candidates = [
-    { mimeType: 'video/mp4;codecs=avc1.42E01E', ext: 'mp4' },
-    { mimeType: 'video/mp4', ext: 'mp4' },
+    { mimeType: 'video/mp4;codecs=avc1.64002A', ext: 'mp4' },
+    { mimeType: 'video/mp4;codecs=avc1.4D002A', ext: 'mp4' },
     { mimeType: 'video/webm;codecs=vp9', ext: 'webm' },
     { mimeType: 'video/webm;codecs=vp8', ext: 'webm' },
     { mimeType: 'video/webm', ext: 'webm' },
+    { mimeType: 'video/mp4', ext: 'mp4' },
   ];
   for (const c of candidates) {
     if (typeof MediaRecorder !== 'undefined' && MediaRecorder.isTypeSupported(c.mimeType)) {
@@ -60,9 +62,11 @@ export class ReelRecorder {
   private canvas: HTMLCanvasElement;
   private ctx: CanvasRenderingContext2D;
   private recorder: MediaRecorder | null = null;
+  private stream: MediaStream | null = null;
   private chunks: BlobPart[] = [];
   private ext = 'webm';
   private active = false;
+  private startedAt = 0;
 
   constructor(width = 1080, height = 1920) {
     this.canvas = document.createElement('canvas');
@@ -77,21 +81,33 @@ export class ReelRecorder {
     return this.active;
   }
 
+  get elapsedSeconds(): number {
+    if (!this.active || this.startedAt === 0) return 0;
+    return Math.floor((performance.now() - this.startedAt) / 1000);
+  }
+
   start(fps = 30): void {
     this.chunks = [];
     const { mimeType, ext } = pickSupportedMime();
     this.ext = ext;
     const stream = this.canvas.captureStream(fps);
-    this.recorder = new MediaRecorder(
+    this.stream = stream;
+    const rec = new MediaRecorder(
       stream,
       mimeType
-        ? { mimeType, videoBitsPerSecond: 8_000_000 }
-        : { videoBitsPerSecond: 8_000_000 }
+        ? { mimeType, videoBitsPerSecond: 6_000_000 }
+        : { videoBitsPerSecond: 6_000_000 }
     );
-    this.recorder.ondataavailable = (e) => {
+    rec.ondataavailable = (e) => {
       if (e.data && e.data.size > 0) this.chunks.push(e.data);
     };
-    this.recorder.start(250);
+    rec.onerror = () => {
+      this.active = false;
+    };
+    // Use 1000ms timeslice so chunks flush cleanly without stalling the encoder
+    rec.start(1000);
+    this.recorder = rec;
+    this.startedAt = performance.now();
     this.active = true;
   }
 
@@ -211,12 +227,30 @@ export class ReelRecorder {
     if (!this.recorder || !this.active) return;
     this.active = false;
     const rec = this.recorder;
+    const stream = this.stream;
     this.recorder = null;
+    this.stream = null;
 
     await new Promise<void>((resolve) => {
-      rec.onstop = () => resolve();
-      rec.stop();
+      const done = () => resolve();
+      rec.onstop = done;
+      try {
+        if (rec.state === 'recording') {
+          rec.requestData();
+          rec.stop();
+        } else {
+          resolve();
+        }
+      } catch {
+        resolve();
+      }
+      // Safety fallback in case onstop never fires in a browser quirk
+      window.setTimeout(done, 1500);
     });
+
+    stream?.getTracks().forEach((t) => t.stop());
+
+    if (this.chunks.length === 0) return;
 
     const blob = new Blob(this.chunks, {
       type: rec.mimeType || (this.ext === 'mp4' ? 'video/mp4' : 'video/webm'),
@@ -226,7 +260,8 @@ export class ReelRecorder {
     a.href = url;
     a.download = `${filenameBase}.${this.ext}`;
     a.click();
-    window.setTimeout(() => URL.revokeObjectURL(url), 4000);
+    window.setTimeout(() => URL.revokeObjectURL(url), 5000);
     this.chunks = [];
+    this.startedAt = 0;
   }
 }
