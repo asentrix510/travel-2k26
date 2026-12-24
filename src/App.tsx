@@ -219,7 +219,7 @@ export const App: React.FC = () => {
   const [cameraMode, setCameraMode] = useState<'follow' | 'wide'>('follow');
   const [selectedYear, setSelectedYear] = useState<number | 'all'>('all');
   const [reelMode, setReelMode] = useState<ReelMode>('reel');
-  const [speed, setSpeed] = useState<number>(5);
+  const [speed, setSpeed] = useState<number>(2);
   const [igReelMode, setIgReelMode] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
 
@@ -826,9 +826,9 @@ export const App: React.FC = () => {
           'No travel movements found. Please select a Google Maps Timeline JSON export.'
         );
       }
-      if (parsed.movements.length > 300) setSpeed(10);
-      else if (parsed.movements.length > 80) setSpeed(5);
-      else setSpeed(2);
+      if (parsed.movements.length > 500) setSpeed(5);
+      else if (parsed.movements.length > 150) setSpeed(2);
+      else setSpeed(1);
       setSelectedYear('all');
       setReelMode('reel');
       setData(parsed);
@@ -1013,16 +1013,31 @@ export const App: React.FC = () => {
         {/* ================= ACTIVE REEL ================= */}
         {data && (
           <>
-            {/* Minimal stop pill shown ONLY while recording so user can stop early */}
+            {/* Subtle recording control pill (speed + stop) — NOT drawn into exported video */}
             {isRecording && (
-              <button
-                onClick={stopRecording}
-                className="safe-top pointer-events-auto absolute right-3 top-3 z-40 inline-flex items-center gap-1.5 rounded-full bg-black/55 px-3 py-1.5 font-mono-tech text-[11px] font-medium text-white/90 backdrop-blur-md transition hover:bg-tertiary"
-                title="Stop and save Reel"
-              >
-                <Square className="h-2.5 w-2.5 fill-current text-tertiary" />
-                <span>Stop · {Math.round(progressPct)}%</span>
-              </button>
+              <div className="safe-top pointer-events-auto absolute right-3 top-3 z-40 flex items-center gap-1 rounded-full bg-black/55 p-1 backdrop-blur-md">
+                {([1, 2, 5, 10, 20] as const).map((sp) => (
+                  <button
+                    key={sp}
+                    onClick={() => setSpeed(sp)}
+                    className={`rounded-full px-2 py-1 font-mono-tech text-[10px] font-medium transition ${
+                      speed === sp
+                        ? 'bg-primary text-on-primary'
+                        : 'text-white/75 hover:text-white'
+                    }`}
+                  >
+                    {sp}×
+                  </button>
+                ))}
+                <button
+                  onClick={stopRecording}
+                  className="ml-0.5 inline-flex items-center gap-1 rounded-full bg-tertiary/90 px-2.5 py-1 font-mono-tech text-[10px] font-semibold text-on-tertiary transition hover:bg-tertiary"
+                  title="Stop and save Reel"
+                >
+                  <Square className="h-2.5 w-2.5 fill-current" />
+                  <span>{Math.round(progressPct)}%</span>
+                </button>
+              </div>
             )}
 
             {/* TOP MENU BAR — COMPLETELY HIDDEN WHILE RECORDING REEL */}

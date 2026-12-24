@@ -171,10 +171,10 @@ export function buildReelEvents(
     }
 
     const km = Math.max(m.distanceMeters, legMeters) / 1000;
-    const baseMs = opts.mode === 'reel' ? 2400 : 1200;
-    const distanceBonus = clamp(Math.log10(km + 1) * 520, 0, 1200);
+    const baseMs = opts.mode === 'reel' ? 3600 : 1800;
+    const distanceBonus = clamp(Math.log10(km + 1) * 700, 0, 1800);
     const sceneDurationMs = Math.round(
-      clamp(baseMs + distanceBonus + (m.travelMode === 'FLIGHT' ? 350 : 0), 900, 3900)
+      clamp(baseMs + distanceBonus + (m.travelMode === 'FLIGHT' ? 500 : 0), 1400, 5600)
     );
 
     events.push({
