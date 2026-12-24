@@ -2,23 +2,16 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import maplibregl from 'maplibre-gl';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
-  Bike,
-  Car,
   ChevronLeft,
   ChevronRight,
   Download,
-  Footprints,
   Maximize2,
   Minimize2,
-  Navigation,
   Pause,
-  Plane,
   Play,
   RotateCcw,
-  Ship,
   Smartphone,
   Square,
-  TrainFront,
   Upload,
 } from 'lucide-react';
 import { getMapStyle, type MapTheme } from './engine/mapStyle';
@@ -33,45 +26,20 @@ import {
   type ReelMode,
 } from './engine/replayBuilder';
 import { parseGoogleTimelineJSON, type ParseResult } from './engine/timelineParser';
-import type { TravelMode } from './types/travel';
 import {
   easeInOutCubic,
   formatDistance,
-  formatDuration,
   formatLocalDate,
   formatLocalTime,
   slicePolyline,
   toLocalDateKey,
   travelModeColor,
-  travelModeLabel,
 } from './utils/geo';
 
 const SPEEDS = [1, 2, 5, 10, 20] as const;
 
-function ModeIcon({ mode, className }: { mode: TravelMode; className?: string }) {
-  switch (mode) {
-    case 'FLIGHT':
-      return <Plane className={className} />;
-    case 'TRAIN':
-      return <TrainFront className={className} />;
-    case 'FERRY':
-      return <Ship className={className} />;
-    case 'CYCLING':
-    case 'MOTORCYCLE':
-      return <Bike className={className} />;
-    case 'WALK':
-      return <Footprints className={className} />;
-    case 'DRIVE':
-    case 'BUS':
-      return <Car className={className} />;
-    default:
-      return <Navigation className={className} />;
-  }
-}
-
-/** Exact Stitch layered route rendering: upcoming dashed preview, dark casing, glowing mode color, unbroken ivory core */
+/** Layered route rendering: upcoming dashed preview, dark casing, glowing color ribbon, unbroken ivory core */
 function ensureOverlayLayers(map: maplibregl.Map) {
-  // Upcoming faint dashed preview
   if (!map.getSource('upcoming')) {
     map.addSource('upcoming', {
       type: 'geojson',
@@ -93,7 +61,6 @@ function ensureOverlayLayers(map: maplibregl.Map) {
     });
   }
 
-  // Dark casing under completed unbroken ribbon
   if (!map.getSource('ribbon')) {
     map.addSource('ribbon', {
       type: 'geojson',
@@ -108,13 +75,12 @@ function ensureOverlayLayers(map: maplibregl.Map) {
       layout: { 'line-cap': 'round', 'line-join': 'round' },
       paint: {
         'line-color': '#06070A',
-        'line-width': 10,
+        'line-width': 9,
         'line-opacity': 0.88,
       },
     });
   }
 
-  // Mode-colored glowing segments
   if (!map.getSource('segments')) {
     map.addSource('segments', {
       type: 'geojson',
@@ -129,8 +95,8 @@ function ensureOverlayLayers(map: maplibregl.Map) {
       layout: { 'line-cap': 'round', 'line-join': 'round' },
       paint: {
         'line-color': ['get', 'color'],
-        'line-width': 11,
-        'line-opacity': 0.34,
+        'line-width': 10,
+        'line-opacity': 0.32,
         'line-blur': 6,
       },
     });
@@ -143,13 +109,12 @@ function ensureOverlayLayers(map: maplibregl.Map) {
       layout: { 'line-cap': 'round', 'line-join': 'round' },
       paint: {
         'line-color': ['get', 'color'],
-        'line-width': 5,
+        'line-width': 4.8,
         'line-opacity': 0.96,
       },
     });
   }
 
-  // Active leg bloom + mode line
   if (!map.getSource('active')) {
     map.addSource('active', {
       type: 'geojson',
@@ -164,9 +129,9 @@ function ensureOverlayLayers(map: maplibregl.Map) {
       layout: { 'line-cap': 'round', 'line-join': 'round' },
       paint: {
         'line-color': ['get', 'color'],
-        'line-width': 13,
+        'line-width': 12,
         'line-opacity': 0.48,
-        'line-blur': 7,
+        'line-blur': 6,
       },
     });
   }
@@ -178,12 +143,11 @@ function ensureOverlayLayers(map: maplibregl.Map) {
       layout: { 'line-cap': 'round', 'line-join': 'round' },
       paint: {
         'line-color': ['get', 'color'],
-        'line-width': 5.2,
+        'line-width': 5,
       },
     });
   }
 
-  // Continuous unbroken ivory white core (on top of everything!)
   if (!map.getLayer('ribbon-core')) {
     map.addLayer({
       id: 'ribbon-core',
@@ -198,7 +162,6 @@ function ensureOverlayLayers(map: maplibregl.Map) {
     });
   }
 
-  // Origin & destination coordinate dots
   if (!map.getSource('dots')) {
     map.addSource('dots', {
       type: 'geojson',
@@ -234,7 +197,6 @@ export const App: React.FC = () => {
   const recorderRef = useRef<ReelRecorder | null>(null);
   const finaleHoldRef = useRef<number | null>(null);
 
-  // Detect small mobile viewport so layout & export adapt automatically
   const [isMobile, setIsMobile] = useState(() =>
     typeof window !== 'undefined' ? window.innerWidth < 768 : false
   );
@@ -244,30 +206,25 @@ export const App: React.FC = () => {
     return () => window.removeEventListener('resize', onResize);
   }, []);
 
-  // Imported data (100% local in browser)
   const [data, setData] = useState<ParseResult | null>(null);
   const [isDragging, setIsDragging] = useState(false);
   const [importError, setImportError] = useState<string | null>(null);
   const [isParsing, setIsParsing] = useState(false);
   const [isRecording, setIsRecording] = useState(false);
 
-  // Live reverse-geocoded place labels (cached in localStorage)
   const [geoLabels, setGeoLabels] = useState<Record<string, GeoLabel>>({});
   const [geoStatus, setGeoStatus] = useState<{ done: number; total: number } | null>(null);
 
-  // Controls
   const [mapTheme, setMapTheme] = useState<MapTheme>('satellite');
   const [cameraMode, setCameraMode] = useState<'follow' | 'wide'>('follow');
   const [selectedYear, setSelectedYear] = useState<number | 'all'>('all');
   const [reelMode, setReelMode] = useState<ReelMode>('reel');
   const [speed, setSpeed] = useState<number>(5);
-  const [igReelMode, setIgReelMode] = useState(false); // 9:16 Instagram Reel frame
+  const [igReelMode, setIgReelMode] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
 
-  // Compact layout applies both on mobile devices AND inside the 9:16 Instagram Reel frame
   const isCompact = isMobile || igReelMode;
 
-  // Playback state
   const [status, setStatus] = useState<'idle' | 'playing' | 'paused' | 'completed'>('idle');
   const [sceneIndex, setSceneIndex] = useState(0);
   const [sceneProgress, setSceneProgress] = useState(0);
@@ -283,8 +240,9 @@ export const App: React.FC = () => {
   cameraModeRef.current = cameraMode;
   const geoLabelsRef = useRef(geoLabels);
   geoLabelsRef.current = geoLabels;
+  const isCompactRef = useRef(isCompact);
+  isCompactRef.current = isCompact;
 
-  // Available years
   const years = useMemo(() => {
     if (!data) return [];
     const set = new Set<number>();
@@ -295,7 +253,6 @@ export const App: React.FC = () => {
     return Array.from(set).sort((a, b) => b - a);
   }, [data]);
 
-  // Continuous, unbroken event chain with real GPS breadcrumbs
   const events = useMemo(() => {
     if (!data) return [];
     return buildReelEvents(data.movements, data.places, {
@@ -314,7 +271,6 @@ export const App: React.FC = () => {
     return arr;
   }, [events]);
 
-  // Resolve real city/state/country names in background
   useEffect(() => {
     if (events.length === 0) return;
     geoAbortRef.current?.abort();
@@ -350,13 +306,11 @@ export const App: React.FC = () => {
 
   const stats = useMemo(() => {
     let totalDist = 0;
-    let tracedCount = 0;
     const monthCounts = new Map<string, number>();
     const cityCounts = new Map<string, number>();
 
     for (const ev of events) {
       totalDist += ev.distanceMeters;
-      if (ev.hasRealTrace) tracedCount += 1;
       const month = formatLocalDate(ev.timestamp, ev.tzOffsetMinutes, { month: 'long' });
       monthCounts.set(month, (monthCounts.get(month) ?? 0) + 1);
       const disp = resolvePlaceDisplay(ev.destinationPlace, geoLabels);
@@ -382,7 +336,6 @@ export const App: React.FC = () => {
     return {
       cities: cityCounts.size,
       legs: events.length,
-      tracedCount,
       totalDist,
       topMonth,
       topCities,
@@ -406,7 +359,6 @@ export const App: React.FC = () => {
     [activeEvent, geoLabels]
   );
 
-  // Render exact Stitch route layers + pulsing beacon + floating destination tag
   const renderMapFrame = useCallback(
     (idx: number, rawT: number, dtMs = 16, snapCamera = false) => {
       const map = mapRef.current;
@@ -419,7 +371,6 @@ export const App: React.FC = () => {
       const drawT = easeInOutCubic(Math.min(1, Math.max(0, rawT / 0.92)));
       const { path: activePath, head } = slicePolyline(ev.routeCoords, drawT);
 
-      // Compute remaining portion of current route for faint dashed preview
       const startRem = Math.floor(drawT * (ev.routeCoords.length - 1));
       const upcomingCoords: [number, number][] = [head, ...ev.routeCoords.slice(startRem + 1)];
 
@@ -438,7 +389,6 @@ export const App: React.FC = () => {
             : [],
       });
 
-      // ONE continuous unbroken LineString from start -> current head
       const continuousCoords: [number, number][] = [];
       for (let k = 0; k < clampedIdx; k++) {
         const rc = events[k].routeCoords;
@@ -507,31 +457,31 @@ export const App: React.FC = () => {
         ],
       });
 
-      // Exact Stitch pulsing HTML beacon
       if (beaconMarkerRef.current && beaconElRef.current) {
         beaconElRef.current.style.setProperty('--beacon-color', modeColor);
         beaconMarkerRef.current.setLngLat(head);
       }
 
-      // Floating destination pill tag (● Puri)
       if (destLabelMarkerRef.current && destLabelTextRef.current) {
         const lbl = resolvePlaceDisplay(ev.destinationPlace, geoLabelsRef.current);
         destLabelTextRef.current.textContent = lbl.primary;
         destLabelMarkerRef.current.setLngLat(ev.destCoords);
       }
 
-      // Smooth frame-rate-independent close-up camera
       if (cameraModeRef.current === 'follow') {
         const isFast = speedRef.current >= 10;
         const targetZoom = computeDynamicZoom(ev.distanceMeters, drawT, isFast);
-        const targetPitch = mapTheme === 'satellite' ? (isFast ? 24 : 40) : isFast ? 18 : 30;
+        const targetPitch = mapTheme === 'satellite' ? (isFast ? 22 : 36) : isFast ? 16 : 28;
+        // Shift focal point slightly above the bottom card so the route stays clearly centered on phones & Reels!
+        const offsetY = isCompactRef.current ? -48 : -20;
 
         if (snapCamera) {
           map.easeTo({
             center: head,
             zoom: targetZoom,
             pitch: targetPitch,
-            duration: 620,
+            offset: [0, offsetY],
+            duration: 600,
           });
         } else {
           const dtSec = Math.min(0.064, dtMs / 1000);
@@ -545,6 +495,7 @@ export const App: React.FC = () => {
             ],
             zoom: map.getZoom() + (targetZoom - map.getZoom()) * alphaZoom,
             pitch: map.getPitch() + (targetPitch - map.getPitch()) * alphaZoom,
+            padding: { top: 48, bottom: isCompactRef.current ? 150 : 90, left: 20, right: 20 },
           });
         }
       }
@@ -552,7 +503,7 @@ export const App: React.FC = () => {
     [events, mapTheme]
   );
 
-  const fitAllEvents = useCallback((evs: typeof events, padding = 88, duration = 1200) => {
+  const fitAllEvents = useCallback((evs: typeof events, padding = 72, duration = 1200) => {
     const map = mapRef.current;
     if (!map || !mapReadyRef.current || evs.length === 0) return;
     const bounds = new maplibregl.LngLatBounds();
@@ -560,10 +511,14 @@ export const App: React.FC = () => {
       bounds.extend(ev.originCoords);
       bounds.extend(ev.destCoords);
     }
-    map.fitBounds(bounds, { padding, duration, maxZoom: 12, pitch: 22 });
+    map.fitBounds(bounds, {
+      padding: { top: padding, bottom: isCompactRef.current ? 180 : 120, left: 40, right: 40 },
+      duration,
+      maxZoom: 12,
+      pitch: 20,
+    });
   }, []);
 
-  // Init MapLibre once
   useEffect(() => {
     if (!mapContainerRef.current || mapRef.current) return;
 
@@ -572,13 +527,12 @@ export const App: React.FC = () => {
       style: getMapStyle('satellite'),
       center: [78.96, 21.5],
       zoom: 4.5,
-      pitch: 32,
+      pitch: 28,
       maxZoom: 18,
       attributionControl: { compact: true },
       canvasContextAttributes: { preserveDrawingBuffer: true },
     });
 
-    // Exact Stitch 4-layer pulsing beacon marker
     const beaconEl = document.createElement('div');
     beaconEl.className = 'travel-beacon';
     beaconEl.innerHTML =
@@ -589,7 +543,6 @@ export const App: React.FC = () => {
     ]);
     beaconMarkerRef.current = beaconMarker;
 
-    // Exact Stitch floating destination pill tag
     const labelEl = document.createElement('div');
     labelEl.className = 'dest-pin-tag';
     const dot = document.createElement('span');
@@ -618,7 +571,6 @@ export const App: React.FC = () => {
     };
   }, []);
 
-  // Show/hide markers
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
@@ -631,7 +583,6 @@ export const App: React.FC = () => {
     }
   }, [data, events.length, status]);
 
-  // Switch map theme cleanly
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !mapReadyRef.current) return;
@@ -651,21 +602,19 @@ export const App: React.FC = () => {
     });
   }, [mapTheme]);
 
-  // Resize map smoothly on 9:16 toggle / fullscreen / orientation change
   useEffect(() => {
-    const t = window.setTimeout(() => mapRef.current?.resize(), 340);
+    const t = window.setTimeout(() => mapRef.current?.resize(), 320);
     return () => window.clearTimeout(t);
   }, [igReelMode, isFullscreen, isMobile]);
 
   useEffect(() => {
     if (cameraMode === 'wide' && events.length > 0) {
-      fitAllEvents(events, 85, 950);
+      fitAllEvents(events, 70, 900);
     } else if (cameraMode === 'follow' && events.length > 0) {
       renderMapFrame(indexRef.current, progressRef.current, 16, true);
     }
   }, [cameraMode]);
 
-  // Auto-play on import / year / mode change
   useEffect(() => {
     if (!data || events.length === 0) return;
     indexRef.current = 0;
@@ -677,7 +626,7 @@ export const App: React.FC = () => {
       mapRef.current?.flyTo({
         center: events[0].originCoords,
         zoom: computeDynamicZoom(events[0].distanceMeters, 0, speedRef.current >= 10),
-        pitch: mapTheme === 'satellite' ? 38 : 30,
+        pitch: mapTheme === 'satellite' ? 36 : 28,
         duration: 850,
       });
     }
@@ -697,7 +646,6 @@ export const App: React.FC = () => {
     setIsRecording(false);
   }, [selectedYear, igReelMode, isMobile]);
 
-  // 60fps animation loop with multi-scene frame stepping up to 20×
   useEffect(() => {
     if (status !== 'playing' || events.length === 0) {
       if (rafRef.current) cancelAnimationFrame(rafRef.current);
@@ -755,14 +703,12 @@ export const App: React.FC = () => {
           originName: orig.primary,
           destName: dest.primary,
           destRegion: dest.secondary,
-          travelMode: recEv.travelMode,
           legDistanceMeters: recEv.distanceMeters,
           legEstimated: recEv.distanceEstimated,
           totalDistanceMeters: curOdo,
           progress: (idx + prog) / Math.max(1, events.length),
           sceneIndex: idx,
           totalScenes: events.length,
-          hasRealTrace: recEv.hasRealTrace,
         });
       }
 
@@ -781,7 +727,6 @@ export const App: React.FC = () => {
     };
   }, [status, events, renderMapFrame, cumulativeDistances, selectedYear]);
 
-  // Finale zoom-out showing complete unbroken glowing web
   useEffect(() => {
     if (status === 'completed' && events.length > 0 && mapRef.current && mapReadyRef.current) {
       const continuousCoords: [number, number][] = [];
@@ -807,7 +752,7 @@ export const App: React.FC = () => {
       upcomingSrc?.setData({ type: 'FeatureCollection', features: [] });
       const activeSrc = mapRef.current.getSource('active') as maplibregl.GeoJSONSource | undefined;
       activeSrc?.setData({ type: 'FeatureCollection', features: [] });
-      fitAllEvents(events, isCompact ? 55 : 95, 1600);
+      fitAllEvents(events, 65, 1500);
 
       if (recorderRef.current?.isRecording) {
         const startedAt = performance.now();
@@ -820,7 +765,6 @@ export const App: React.FC = () => {
             originName: '',
             destName: '',
             destRegion: '',
-            travelMode: 'FLIGHT',
             legDistanceMeters: 0,
             legEstimated: false,
             totalDistanceMeters: stats.totalDist,
@@ -840,7 +784,7 @@ export const App: React.FC = () => {
         finaleHoldRef.current = requestAnimationFrame(holdTick);
       }
     }
-  }, [status, events, fitAllEvents, isCompact, selectedYear, stats, stopRecording]);
+  }, [status, events, fitAllEvents, selectedYear, stats, stopRecording]);
 
   const startReelDownload = useCallback(() => {
     if (events.length === 0) return;
@@ -991,10 +935,10 @@ export const App: React.FC = () => {
             : 'h-full w-full'
         }`}
       >
-        {/* LIVE SATELLITE / STREET / DARK MAP */}
+        {/* LIVE FULL-BLEED MAP */}
         <div ref={mapContainerRef} className="absolute inset-0 h-full w-full" />
 
-        {/* Subtle Stitch radial vignette */}
+        {/* Subtle radial vignette */}
         <div className="map-vignette pointer-events-none absolute inset-0" />
 
         {/* Drag overlay */}
@@ -1013,7 +957,7 @@ export const App: React.FC = () => {
           )}
         </AnimatePresence>
 
-        {/* ================= STATE 1: IMPORT LANDING ================= */}
+        {/* ================= IMPORT LANDING ================= */}
         <AnimatePresence>
           {!data && (
             <motion.div
@@ -1023,469 +967,398 @@ export const App: React.FC = () => {
               exit={{ opacity: 0 }}
               className="absolute inset-0 z-30 flex items-center justify-center bg-surface/45 p-5 backdrop-blur-[3px]"
             >
-              <div className="glass-surface w-full max-w-[430px] rounded-[32px] p-7 sm:p-9">
+              <div className="glass-surface w-full max-w-[400px] rounded-[28px] p-6 sm:p-8">
                 <div className="flex items-center gap-2 text-[11px] font-medium uppercase tracking-[0.18em] text-primary">
                   <span className="h-1.5 w-1.5 rounded-full bg-primary" />
                   Waypoint
                 </div>
 
-                <h1 className="font-display mt-3 text-[34px] font-bold leading-[1.05] text-on-surface sm:text-[42px]">
+                <h1 className="font-display mt-3 text-[32px] font-bold leading-[1.06] text-on-surface sm:text-[38px]">
                   Every mile, remembered.
                 </h1>
 
-                <p className="mt-3 text-[14px] leading-relaxed text-on-surface-variant">
-                  Drop your Google Maps <span className="text-on-surface">Timeline.json</span> to
-                  replay your real satellite routes as a high-speed film or{' '}
-                  <span className="text-on-surface">9:16 Instagram Reel</span>.
+                <p className="mt-2.5 text-[13px] leading-relaxed text-on-surface-variant">
+                  Import your Google Maps <span className="text-on-surface">Timeline.json</span> to
+                  create a clean <span className="text-on-surface">9:16 Instagram Reel</span> of
+                  your real routes.
                 </p>
 
                 <button
                   disabled={isParsing}
                   onClick={() => fileInputRef.current?.click()}
-                  className="mt-7 flex w-full items-center justify-center gap-2.5 rounded-full bg-ivory px-6 py-3.5 text-[14px] font-semibold text-on-ivory transition hover:opacity-90 active:scale-[0.99] disabled:opacity-60"
+                  className="mt-6 flex w-full items-center justify-center gap-2 rounded-full bg-ivory px-5 py-3 text-[13px] font-semibold text-on-ivory transition hover:opacity-90 active:scale-[0.99] disabled:opacity-60"
                 >
                   <Upload className="h-4 w-4 stroke-[2.2]" />
-                  {isParsing ? 'Extracting GPS traces…' : 'Import Timeline.json'}
+                  {isParsing ? 'Reading Timeline…' : 'Import Timeline.json'}
                 </button>
 
-                <p className="mt-2.5 text-center text-[12px] text-on-surface-variant">
-                  or drag &amp; drop anywhere
-                </p>
-
                 {importError && (
-                  <div className="mt-4 rounded-2xl border border-tertiary/35 bg-tertiary/10 px-4 py-2.5 text-[12px] text-tertiary">
+                  <div className="mt-4 rounded-xl border border-tertiary/35 bg-tertiary/10 px-3.5 py-2 text-[12px] text-tertiary">
                     {importError}
                   </div>
                 )}
 
-                <div className="mt-6 border-t border-on-surface/10 pt-5 text-[12px] text-on-surface-variant">
-                  <div className="flex items-start gap-2.5">
-                    <Smartphone className="mt-0.5 h-3.5 w-3.5 shrink-0 text-primary" />
-                    <span>
-                      <strong className="font-medium text-on-surface">Android:</strong> Settings →
-                      Location → Location services → Timeline → Export Timeline data
-                    </span>
-                  </div>
+                <div className="mt-5 flex items-start gap-2 border-t border-on-surface/10 pt-4 text-[11px] leading-relaxed text-on-surface-variant">
+                  <Smartphone className="mt-0.5 h-3.5 w-3.5 shrink-0 text-primary" />
+                  <span>
+                    <strong className="font-medium text-on-surface">Android:</strong> Settings →
+                    Location → Location services → Timeline → Export Timeline data
+                  </span>
                 </div>
               </div>
             </motion.div>
           )}
         </AnimatePresence>
 
-        {/* ================= STATE 2: ACTIVE STITCH REEL UI ================= */}
+        {/* ================= ACTIVE REEL ================= */}
         {data && (
           <>
-            {/* TOP BAR (exact Stitch floating pill clusters, scrollable on mobile/9:16) */}
-            <header
-              className={`safe-top pointer-events-none absolute inset-x-0 top-0 z-20 flex items-center justify-between gap-2 ${
-                isCompact ? 'px-3 pt-3' : 'px-6 pt-6'
-              }`}
-            >
-              <div className="pointer-events-auto no-scrollbar flex min-w-0 flex-1 items-center gap-2 overflow-x-auto">
-                {/* Map style segmented pill */}
-                <div className="glass-surface inline-flex shrink-0 items-center rounded-full p-1">
-                  {(['satellite', 'street', 'dark'] as MapTheme[]).map((t) => {
-                    const active = mapTheme === t;
-                    return (
+            {/* Minimal stop pill shown ONLY while recording so user can stop early */}
+            {isRecording && (
+              <button
+                onClick={stopRecording}
+                className="safe-top pointer-events-auto absolute right-3 top-3 z-40 inline-flex items-center gap-1.5 rounded-full bg-black/55 px-3 py-1.5 font-mono-tech text-[11px] font-medium text-white/90 backdrop-blur-md transition hover:bg-tertiary"
+                title="Stop and save Reel"
+              >
+                <Square className="h-2.5 w-2.5 fill-current text-tertiary" />
+                <span>Stop · {Math.round(progressPct)}%</span>
+              </button>
+            )}
+
+            {/* TOP MENU BAR — COMPLETELY HIDDEN WHILE RECORDING REEL */}
+            {!isRecording && (
+              <header
+                className={`safe-top pointer-events-none absolute inset-x-0 top-0 z-20 flex items-center justify-between gap-2 ${
+                  isCompact ? 'px-2.5 pt-2.5' : 'px-5 pt-5'
+                }`}
+              >
+                <div className="pointer-events-auto no-scrollbar flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto">
+                  <div className="glass-surface inline-flex shrink-0 items-center rounded-full p-0.5">
+                    {(['satellite', 'street', 'dark'] as MapTheme[]).map((t) => (
                       <button
                         key={t}
                         onClick={() => setMapTheme(t)}
-                        className={`rounded-full px-2.5 py-1 text-[11px] font-medium transition sm:px-3 sm:text-[12px] ${
-                          active
+                        className={`rounded-full px-2.5 py-1 text-[10px] font-medium transition sm:text-[11px] ${
+                          mapTheme === t
                             ? 'bg-ivory text-on-ivory'
                             : 'text-on-surface-variant hover:text-on-surface'
                         }`}
                       >
                         {t === 'satellite' ? 'Sat' : t === 'street' ? 'Map' : 'Dark'}
                       </button>
-                    );
-                  })}
-                </div>
+                    ))}
+                  </div>
 
-                {/* Year filter pill */}
-                {years.length > 1 && (
-                  <div className="glass-surface inline-flex shrink-0 items-center rounded-full p-1">
+                  {years.length > 1 && (
+                    <div className="glass-surface inline-flex shrink-0 items-center rounded-full p-0.5">
+                      <button
+                        onClick={() => setSelectedYear('all')}
+                        className={`rounded-full px-2 py-1 font-mono-tech text-[10px] transition ${
+                          selectedYear === 'all'
+                            ? 'bg-surface-container-high text-on-surface'
+                            : 'text-on-surface-variant'
+                        }`}
+                      >
+                        All
+                      </button>
+                      {years.slice(0, 4).map((y) => (
+                        <button
+                          key={y}
+                          onClick={() => setSelectedYear(y)}
+                          className={`rounded-full px-2 py-1 font-mono-tech text-[10px] transition ${
+                            selectedYear === y
+                              ? 'bg-surface-container-high text-on-surface'
+                              : 'text-on-surface-variant'
+                          }`}
+                        >
+                          {y}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+
+                  <div className="glass-surface inline-flex shrink-0 items-center rounded-full p-0.5">
                     <button
-                      onClick={() => setSelectedYear('all')}
-                      className={`rounded-full px-2.5 py-1 font-mono-tech text-[11px] transition sm:px-3 sm:text-[12px] ${
-                        selectedYear === 'all'
-                          ? 'border border-on-surface/15 bg-surface-container-high text-on-surface'
-                          : 'text-on-surface-variant hover:text-on-surface'
+                      onClick={() => setReelMode('reel')}
+                      className={`rounded-full px-2 py-1 text-[10px] font-medium transition ${
+                        reelMode === 'reel' ? 'bg-ivory text-on-ivory' : 'text-on-surface-variant'
+                      }`}
+                    >
+                      Reel
+                    </button>
+                    <button
+                      onClick={() => setReelMode('all')}
+                      className={`rounded-full px-2 py-1 text-[10px] font-medium transition ${
+                        reelMode === 'all' ? 'bg-ivory text-on-ivory' : 'text-on-surface-variant'
                       }`}
                     >
                       All
                     </button>
-                    {years.slice(0, 4).map((y) => (
+                  </div>
+
+                  <button
+                    onClick={() => setCameraMode((m) => (m === 'follow' ? 'wide' : 'follow'))}
+                    className="glass-surface inline-flex shrink-0 items-center gap-1 rounded-full px-2.5 py-1 text-[10px] font-medium text-on-surface"
+                  >
+                    <span
+                      className={`h-1.5 w-1.5 rounded-full ${
+                        cameraMode === 'follow' ? 'bg-primary' : 'bg-on-surface-variant'
+                      }`}
+                    />
+                    {cameraMode === 'follow' ? 'Follow' : 'Wide'}
+                  </button>
+                </div>
+
+                <div className="pointer-events-auto flex shrink-0 items-center gap-1">
+                  {!isMobile && (
+                    <button
+                      onClick={() => setIgReelMode((v) => !v)}
+                      className={`glass-surface inline-flex h-8 w-8 items-center justify-center rounded-full transition ${
+                        igReelMode ? 'text-primary ring-1 ring-primary/50' : 'text-on-surface'
+                      }`}
+                      title="9:16 Instagram Reel frame"
+                    >
+                      <Smartphone className="h-3.5 w-3.5" />
+                    </button>
+                  )}
+
+                  <button
+                    onClick={startReelDownload}
+                    className="inline-flex h-8 shrink-0 items-center justify-center gap-1.5 rounded-full bg-primary px-3 text-[11px] font-semibold text-on-primary transition hover:opacity-90 sm:px-3.5"
+                    title="Download clean Reel (hides all menus except place name)"
+                  >
+                    <Download className="h-3.5 w-3.5 stroke-[2.3]" />
+                    <span className="hidden sm:inline">Download Reel</span>
+                  </button>
+
+                  <button
+                    onClick={() => fileInputRef.current?.click()}
+                    className="glass-surface inline-flex h-8 w-8 items-center justify-center rounded-full text-on-surface-variant hover:text-on-surface"
+                    title="Import Timeline.json"
+                  >
+                    <Upload className="h-3.5 w-3.5" />
+                  </button>
+
+                  {!isMobile && (
+                    <button
+                      onClick={toggleFullscreen}
+                      className="glass-surface inline-flex h-8 w-8 items-center justify-center rounded-full text-on-surface-variant hover:text-on-surface"
+                      title="Fullscreen"
+                    >
+                      {isFullscreen ? (
+                        <Minimize2 className="h-3.5 w-3.5" />
+                      ) : (
+                        <Maximize2 className="h-3.5 w-3.5" />
+                      )}
+                    </button>
+                  )}
+                </div>
+              </header>
+            )}
+
+            {/* ============ BOTTOM STACK (ZERO OVERLAP ON PHONES!) ============ */}
+            <div
+              className={`safe-bottom pointer-events-none absolute inset-x-0 bottom-0 z-20 flex flex-col gap-1.5 ${
+                isCompact ? 'px-2.5 pb-2.5' : 'items-center px-5 pb-5'
+              }`}
+            >
+              {/* PLACE NAME CARD (ultra-compact; during Recording shows ONLY place name!) */}
+              {status !== 'completed' && activeEvent && destDisplay && originDisplay && (
+                <div
+                  className={`flex w-full ${
+                    isCompact || isRecording
+                      ? 'justify-center'
+                      : 'max-w-[720px] justify-start'
+                  }`}
+                >
+                  {isRecording ? (
+                    <div className="glass-surface max-w-[90%] rounded-2xl px-4 py-2 text-center">
+                      <div className="font-display truncate text-[22px] font-bold leading-tight text-on-surface sm:text-[26px]">
+                        {destDisplay.primary}
+                      </div>
+                      {destDisplay.secondary && (
+                        <div className="truncate text-[11px] text-on-surface-variant">
+                          {destDisplay.secondary}
+                        </div>
+                      )}
+                    </div>
+                  ) : (
+                    <article
+                      className={`glass-surface flex flex-col rounded-2xl ${
+                        isCompact ? 'w-full px-3 py-2' : 'w-[300px] px-3.5 py-2.5'
+                      }`}
+                    >
+                      <div className="flex items-baseline justify-between gap-2">
+                        <h2 className="font-display truncate text-[17px] font-bold leading-tight text-on-surface sm:text-[19px]">
+                          {destDisplay.primary}
+                        </h2>
+                        <span className="shrink-0 font-mono-tech text-[10px] font-medium text-primary">
+                          {formatLocalDate(activeEvent.timestamp, activeEvent.tzOffsetMinutes, {
+                            day: '2-digit',
+                            month: 'short',
+                          })}{' '}
+                          · {formatLocalTime(activeEvent.timestamp, activeEvent.tzOffsetMinutes)}
+                        </span>
+                      </div>
+                      <div className="mt-0.5 flex items-center justify-between gap-2 text-[11px] text-on-surface-variant">
+                        <span className="truncate">
+                          {destDisplay.secondary || `from ${originDisplay.primary}`}
+                        </span>
+                        <span className="shrink-0 font-mono-tech text-[10px] text-on-surface/90">
+                          {formatDistance(liveOdometer, true)}
+                        </span>
+                      </div>
+                      {geoStatus && (
+                        <div className="mt-0.5 flex items-center gap-1 font-mono-tech text-[9px] text-on-surface-variant">
+                          <span className="h-1 w-1 animate-pulse rounded-full bg-primary" />
+                          Naming {geoStatus.done}/{geoStatus.total}
+                        </div>
+                      )}
+                    </article>
+                  )}
+                </div>
+              )}
+
+              {/* FINALE RECAP CARD */}
+              <AnimatePresence>
+                {status === 'completed' && !isRecording && (
+                  <motion.div
+                    key="finale"
+                    initial={{ opacity: 0, y: 12 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    exit={{ opacity: 0 }}
+                    className="pointer-events-auto mx-auto w-full max-w-[360px]"
+                  >
+                    <div className="glass-surface rounded-2xl p-4 text-center">
+                      <div className="font-mono-tech text-[10px] uppercase tracking-[0.2em] text-primary">
+                        {selectedYear === 'all' ? 'All Time' : selectedYear} Recap
+                      </div>
+                      <div className="font-display mt-1 text-[32px] font-bold leading-tight text-on-surface">
+                        {formatDistance(stats.totalDist, true)}
+                      </div>
+                      {stats.topCities.length > 0 && (
+                        <div className="mt-2 flex flex-wrap justify-center gap-1">
+                          {stats.topCities.slice(0, 4).map((city) => (
+                            <span
+                              key={city}
+                              className="rounded-full bg-surface-container-high px-2 py-0.5 text-[10px] font-medium text-on-surface"
+                            >
+                              {city}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                      <div className="mt-3 flex gap-2">
+                        <button
+                          onClick={restart}
+                          className="flex flex-1 items-center justify-center gap-1 rounded-full border border-on-surface/15 bg-surface-container-high py-2 text-[11px] font-semibold text-on-surface"
+                        >
+                          <RotateCcw className="h-3 w-3" /> Replay
+                        </button>
+                        <button
+                          onClick={startReelDownload}
+                          className="flex flex-1 items-center justify-center gap-1 rounded-full bg-primary py-2 text-[11px] font-semibold text-on-primary"
+                        >
+                          <Download className="h-3 w-3" /> Download Reel
+                        </button>
+                      </div>
+                    </div>
+                  </motion.div>
+                )}
+              </AnimatePresence>
+
+              {/* SLIM COMPACT TRANSPORT DOCK — COMPLETELY HIDDEN WHILE RECORDING REEL */}
+              {!isRecording && (
+                <nav
+                  aria-label="Playback transport controls"
+                  className={`pointer-events-auto glass-surface flex w-full ${
+                    isCompact
+                      ? 'flex-col gap-1 rounded-2xl px-2.5 py-1.5'
+                      : 'max-w-[720px] items-center justify-between gap-3 rounded-full px-2.5 py-1.5'
+                  }`}
+                >
+                  <div className="flex w-full min-w-0 flex-1 items-center gap-1.5 sm:gap-2.5">
+                    <div className="flex shrink-0 items-center">
                       <button
-                        key={y}
-                        onClick={() => setSelectedYear(y)}
-                        className={`rounded-full px-2.5 py-1 font-mono-tech text-[11px] transition sm:px-3 sm:text-[12px] ${
-                          selectedYear === y
-                            ? 'border border-on-surface/15 bg-surface-container-high text-on-surface'
+                        onClick={restart}
+                        aria-label="Restart"
+                        className="inline-flex h-7 w-7 items-center justify-center rounded-full text-on-surface-variant hover:text-on-surface"
+                      >
+                        <RotateCcw className="h-3.5 w-3.5" />
+                      </button>
+                      <button
+                        onClick={() => jumpTo(sceneIndex - 1)}
+                        disabled={sceneIndex <= 0}
+                        aria-label="Previous leg"
+                        className="inline-flex h-7 w-7 items-center justify-center rounded-full text-on-surface-variant hover:text-on-surface disabled:opacity-25"
+                      >
+                        <ChevronLeft className="h-3.5 w-3.5" />
+                      </button>
+                      <button
+                        onClick={togglePlayPause}
+                        aria-label={status === 'playing' ? 'Pause' : 'Play'}
+                        className="mx-0.5 inline-flex h-7 w-7 items-center justify-center rounded-full bg-ivory text-on-ivory active:scale-95"
+                      >
+                        {status === 'playing' ? (
+                          <Pause className="h-3 w-3 fill-current" />
+                        ) : (
+                          <Play className="ml-0.5 h-3 w-3 fill-current" />
+                        )}
+                      </button>
+                      <button
+                        onClick={() => jumpTo(sceneIndex + 1)}
+                        disabled={sceneIndex >= events.length - 1}
+                        aria-label="Next leg"
+                        className="inline-flex h-7 w-7 items-center justify-center rounded-full text-on-surface-variant hover:text-on-surface disabled:opacity-25"
+                      >
+                        <ChevronRight className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+
+                    <div className="flex min-w-0 flex-1 items-center gap-2">
+                      <span className="shrink-0 font-mono-tech text-[10px] text-on-surface">
+                        {sceneIndex + 1}/{events.length}
+                      </span>
+                      <input
+                        type="range"
+                        min={0}
+                        max={Math.max(0, events.length - 1)}
+                        step={1}
+                        value={sceneIndex}
+                        onChange={(e) => jumpTo(Number(e.target.value))}
+                        style={{ '--scrub-pct': `${progressPct}%` } as React.CSSProperties}
+                        className="stitch-scrubber flex-1"
+                      />
+                      <span className="shrink-0 font-mono-tech text-[10px] text-on-surface-variant">
+                        {isCompact
+                          ? `${Math.round(progressPct)}%`
+                          : `${formatShortDuration(estMs)} · ${Math.round(progressPct)}%`}
+                      </span>
+                    </div>
+                  </div>
+
+                  <div
+                    className={`flex shrink-0 items-center gap-0.5 ${
+                      isCompact ? 'justify-center' : ''
+                    }`}
+                  >
+                    {SPEEDS.map((sp) => (
+                      <button
+                        key={sp}
+                        onClick={() => setSpeed(sp)}
+                        className={`rounded-full px-2 py-0.5 font-mono-tech text-[10px] font-medium transition ${
+                          speed === sp
+                            ? 'bg-primary text-on-primary'
                             : 'text-on-surface-variant hover:text-on-surface'
                         }`}
                       >
-                        {y}
+                        {sp}×
                       </button>
                     ))}
                   </div>
-                )}
-
-                {/* Density pill */}
-                <div className="glass-surface inline-flex shrink-0 items-center rounded-full p-1">
-                  <button
-                    onClick={() => setReelMode('reel')}
-                    className={`rounded-full px-2.5 py-1 text-[11px] font-medium transition sm:px-3 sm:text-[12px] ${
-                      reelMode === 'reel'
-                        ? 'bg-ivory text-on-ivory'
-                        : 'text-on-surface-variant hover:text-on-surface'
-                    }`}
-                  >
-                    Reel
-                  </button>
-                  <button
-                    onClick={() => setReelMode('all')}
-                    className={`rounded-full px-2.5 py-1 text-[11px] font-medium transition sm:px-3 sm:text-[12px] ${
-                      reelMode === 'all'
-                        ? 'bg-ivory text-on-ivory'
-                        : 'text-on-surface-variant hover:text-on-surface'
-                    }`}
-                  >
-                    All
-                  </button>
-                </div>
-
-                {/* Camera follow chip */}
-                <button
-                  onClick={() => setCameraMode((m) => (m === 'follow' ? 'wide' : 'follow'))}
-                  className="glass-surface inline-flex shrink-0 items-center gap-1.5 rounded-full px-3 py-1.5 text-[11px] font-medium text-on-surface transition hover:bg-surface-container-high sm:text-[12px]"
-                  title="Toggle camera Follow / Wide"
-                >
-                  <span
-                    className={`h-1.5 w-1.5 rounded-full ${
-                      cameraMode === 'follow' ? 'bg-primary' : 'bg-on-surface-variant'
-                    }`}
-                  />
-                  <span>{cameraMode === 'follow' ? 'Follow' : 'Wide'}</span>
-                </button>
-              </div>
-
-              {/* Right actions */}
-              <div className="pointer-events-auto flex shrink-0 items-center gap-1.5">
-                {!isMobile && (
-                  <button
-                    onClick={() => setIgReelMode((v) => !v)}
-                    className={`glass-surface inline-flex h-9 w-9 items-center justify-center rounded-full transition ${
-                      igReelMode
-                        ? 'text-primary ring-1 ring-primary/50'
-                        : 'text-on-surface hover:bg-surface-container-high'
-                    }`}
-                    title="Toggle 9:16 Instagram Reel frame (1080×1920)"
-                  >
-                    <Smartphone className="h-4 w-4" />
-                  </button>
-                )}
-
-                <button
-                  onClick={startReelDownload}
-                  className={`inline-flex h-9 shrink-0 items-center justify-center gap-1.5 rounded-full px-3.5 text-[12px] font-semibold transition sm:px-5 sm:text-[13px] ${
-                    isRecording
-                      ? 'bg-tertiary text-on-tertiary'
-                      : 'bg-primary text-on-primary hover:opacity-90'
-                  }`}
-                  title={
-                    isRecording
-                      ? 'Stop and save video'
-                      : `Download ${igReelMode || isMobile ? '9:16 Instagram Reel' : '16:9 HD Reel'}`
-                  }
-                >
-                  {isRecording ? (
-                    <>
-                      <Square className="h-2.5 w-2.5 fill-current" />
-                      <span>REC {Math.round(progressPct)}%</span>
-                    </>
-                  ) : (
-                    <>
-                      <Download className="h-3.5 w-3.5 stroke-[2.3] sm:hidden" />
-                      <span className="hidden sm:inline">Download Reel</span>
-                    </>
-                  )}
-                </button>
-
-                <button
-                  onClick={() => fileInputRef.current?.click()}
-                  className="glass-surface inline-flex h-9 w-9 items-center justify-center rounded-full text-on-surface-variant transition hover:text-on-surface"
-                  title="Import another Timeline.json"
-                >
-                  <Upload className="h-4 w-4" />
-                </button>
-
-                {!isMobile && (
-                  <button
-                    onClick={toggleFullscreen}
-                    className="glass-surface inline-flex h-9 w-9 items-center justify-center rounded-full text-on-surface-variant transition hover:text-on-surface"
-                    title="Toggle fullscreen"
-                  >
-                    {isFullscreen ? (
-                      <Minimize2 className="h-4 w-4" />
-                    ) : (
-                      <Maximize2 className="h-4 w-4" />
-                    )}
-                  </button>
-                )}
-              </div>
-            </header>
-
-            {/* ================= JOURNEY CARD (exact Stitch spec, responsive for mobile & 9:16) ================= */}
-            {status !== 'completed' && activeEvent && originDisplay && destDisplay && (
-              <article
-                className={`glass-surface pointer-events-none absolute z-20 flex flex-col rounded-[22px] ${
-                  isCompact
-                    ? 'inset-x-3 bottom-[114px] gap-2.5 p-4'
-                    : 'bottom-24 left-6 w-[360px] gap-3 p-6'
-                }`}
-              >
-                <header className="flex items-center justify-between gap-2">
-                  <span className="font-mono-tech text-[11px] font-medium uppercase tracking-[0.02em] text-primary sm:text-[12px]">
-                    {formatLocalDate(activeEvent.timestamp, activeEvent.tzOffsetMinutes, {
-                      day: '2-digit',
-                      month: 'short',
-                      year: 'numeric',
-                    })}{' '}
-                    · {formatLocalTime(activeEvent.timestamp, activeEvent.tzOffsetMinutes)}
-                  </span>
-                  <span
-                    className="inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[10px] font-semibold uppercase tracking-[0.14em] text-on-secondary sm:text-[11px]"
-                    style={{ backgroundColor: travelModeColor(activeEvent.travelMode) }}
-                  >
-                    <ModeIcon mode={activeEvent.travelMode} className="h-3 w-3" />
-                    <span>{travelModeLabel(activeEvent.travelMode)}</span>
-                  </span>
-                </header>
-
-                <div className="flex flex-col gap-0.5">
-                  <h2
-                    className={`font-display truncate font-bold text-on-surface ${
-                      isCompact ? 'text-[26px] leading-[30px]' : 'text-[34px] leading-[38px]'
-                    }`}
-                  >
-                    {destDisplay.primary}
-                  </h2>
-                  {destDisplay.secondary && (
-                    <p className="truncate text-[13px] text-on-surface-variant">
-                      {destDisplay.secondary}
-                    </p>
-                  )}
-                </div>
-
-                <div className="h-px w-full bg-on-surface/10" role="separator" />
-
-                <footer className="flex flex-col gap-1">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="truncate text-[13px] text-on-surface-variant">
-                      from {originDisplay.primary}
-                    </span>
-                    <span className="shrink-0 font-mono-tech text-[15px] font-bold text-on-surface sm:text-[16px]">
-                      {formatDistance(activeEvent.distanceMeters, activeEvent.distanceEstimated)}
-                    </span>
-                  </div>
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="font-mono-tech text-[12px] font-medium text-primary">
-                      Total {formatDistance(liveOdometer, true)}
-                    </span>
-                    <span className="inline-flex items-center gap-1.5 font-mono-tech text-[12px] text-on-surface-variant">
-                      <span
-                        className={`h-1.5 w-1.5 rounded-full ${
-                          activeEvent.hasRealTrace ? 'bg-success' : 'bg-on-surface-variant/60'
-                        }`}
-                      />
-                      <span>
-                        {activeEvent.hasRealTrace ? 'GPS · ' : ''}
-                        {formatDuration(activeEvent.durationMinutes)}
-                      </span>
-                    </span>
-                  </div>
-                </footer>
-
-                {geoStatus && (
-                  <div className="flex items-center gap-1.5 font-mono-tech text-[10px] text-on-surface-variant">
-                    <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-primary" />
-                    Naming places {geoStatus.done}/{geoStatus.total}
-                  </div>
-                )}
-              </article>
-            )}
-
-            {/* ================= STATE 3: WRAPPED FINALE RECAP ================= */}
-            <AnimatePresence>
-              {status === 'completed' && (
-                <motion.div
-                  key="finale"
-                  initial={{ opacity: 0, y: 20 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  exit={{ opacity: 0 }}
-                  className={`pointer-events-auto absolute z-20 mx-auto ${
-                    isCompact
-                      ? 'inset-x-3 bottom-[114px]'
-                      : 'inset-x-4 bottom-24 max-w-[440px]'
-                  }`}
-                >
-                  <div className="glass-surface rounded-[28px] p-6 sm:p-7">
-                    <div className="flex items-center justify-between text-[11px] font-medium uppercase tracking-[0.18em]">
-                      <span className="text-primary">
-                        {selectedYear === 'all' ? 'All Time' : selectedYear} Recap
-                      </span>
-                      <span className="font-mono-tech text-on-surface-variant">
-                        {stats.legs} legs · {stats.tracedCount} GPS
-                      </span>
-                    </div>
-
-                    <div
-                      className={`font-display mt-3 font-bold text-on-surface ${
-                        isCompact ? 'text-[36px] leading-[40px]' : 'text-[52px] leading-[56px]'
-                      }`}
-                    >
-                      {formatDistance(stats.totalDist, true)}
-                    </div>
-
-                    <p className="mt-1.5 text-[13px] text-on-surface-variant">
-                      {stats.cities > 0 ? `${stats.cities} cities · ` : ''}Peak month:{' '}
-                      <span className="text-on-surface">{stats.topMonth}</span>
-                    </p>
-
-                    {stats.topCities.length > 0 && (
-                      <div className="mt-4 flex flex-wrap gap-1.5">
-                        {stats.topCities.map((city) => (
-                          <span
-                            key={city}
-                            className="rounded-full border border-on-surface/12 bg-surface-container-high px-2.5 py-1 text-[12px] font-medium text-on-surface"
-                          >
-                            {city}
-                          </span>
-                        ))}
-                      </div>
-                    )}
-
-                    <div className="mt-6 flex gap-2.5">
-                      <button
-                        onClick={restart}
-                        className="flex flex-1 items-center justify-center gap-1.5 rounded-full border border-on-surface/15 bg-surface-container-high py-2.5 text-[13px] font-semibold text-on-surface transition hover:bg-on-surface/15"
-                      >
-                        <RotateCcw className="h-3.5 w-3.5" /> Replay
-                      </button>
-                      <button
-                        onClick={startReelDownload}
-                        className="flex flex-1 items-center justify-center gap-1.5 rounded-full bg-primary py-2.5 text-[13px] font-semibold text-on-primary transition hover:opacity-90"
-                      >
-                        <Download className="h-3.5 w-3.5" /> Download Reel
-                      </button>
-                    </div>
-                  </div>
-                </motion.div>
+                </nav>
               )}
-            </AnimatePresence>
-
-            {/* ================= TRANSPORT DOCK (responsive single-row desktop / compact 2-row mobile & 9:16) ================= */}
-            <nav
-              aria-label="Playback transport controls"
-              className={`safe-bottom pointer-events-auto absolute z-20 left-1/2 -translate-x-1/2 ${
-                isCompact ? 'bottom-3 w-[calc(100%-24px)]' : 'bottom-6 w-[calc(100%-48px)] max-w-[760px]'
-              }`}
-            >
-              <div
-                className={`glass-surface flex ${
-                  isCompact
-                    ? 'flex-col gap-2 rounded-[22px] px-3 py-2.5'
-                    : 'items-center justify-between gap-4 rounded-full px-3 py-2'
-                }`}
-              >
-                {/* Row 1 on compact: controls + scrubber */}
-                <div className="flex w-full min-w-0 flex-1 items-center gap-2 sm:gap-3">
-                  <div className="flex shrink-0 items-center gap-0.5">
-                    <button
-                      onClick={restart}
-                      aria-label="Restart"
-                      className="inline-flex h-8 w-8 items-center justify-center rounded-full text-on-surface-variant transition hover:text-on-surface"
-                    >
-                      <RotateCcw className="h-4 w-4" />
-                    </button>
-                    <button
-                      onClick={() => jumpTo(sceneIndex - 1)}
-                      disabled={sceneIndex <= 0}
-                      aria-label="Previous leg"
-                      className="inline-flex h-8 w-8 items-center justify-center rounded-full text-on-surface-variant transition hover:text-on-surface disabled:opacity-25"
-                    >
-                      <ChevronLeft className="h-4 w-4" />
-                    </button>
-                    <button
-                      onClick={togglePlayPause}
-                      aria-label={status === 'playing' ? 'Pause playback' : 'Play playback'}
-                      className="inline-flex h-9 w-9 items-center justify-center rounded-full bg-ivory text-on-ivory transition hover:opacity-90 active:scale-95"
-                    >
-                      {status === 'playing' ? (
-                        <Pause className="h-4 w-4 fill-current" />
-                      ) : (
-                        <Play className="ml-0.5 h-4 w-4 fill-current" />
-                      )}
-                    </button>
-                    <button
-                      onClick={() => jumpTo(sceneIndex + 1)}
-                      disabled={sceneIndex >= events.length - 1}
-                      aria-label="Next leg"
-                      className="inline-flex h-8 w-8 items-center justify-center rounded-full text-on-surface-variant transition hover:text-on-surface disabled:opacity-25"
-                    >
-                      <ChevronRight className="h-4 w-4" />
-                    </button>
-                  </div>
-
-                  {/* Leg counter + amber filled scrubber + duration/percent */}
-                  <div className="flex min-w-0 flex-1 items-center gap-2 sm:gap-3">
-                    <span className="shrink-0 font-mono-tech text-[11px] font-medium text-on-surface sm:text-[12px]">
-                      {sceneIndex + 1}/{events.length}
-                    </span>
-                    <input
-                      type="range"
-                      min={0}
-                      max={Math.max(0, events.length - 1)}
-                      step={1}
-                      value={sceneIndex}
-                      onChange={(e) => jumpTo(Number(e.target.value))}
-                      style={{ '--scrub-pct': `${progressPct}%` } as React.CSSProperties}
-                      className="stitch-scrubber flex-1"
-                    />
-                    <span className="shrink-0 font-mono-tech text-[11px] font-medium text-on-surface-variant sm:text-[12px]">
-                      {isCompact
-                        ? `${Math.round(progressPct)}%`
-                        : `${formatShortDuration(estMs)} · ${Math.round(progressPct)}%`}
-                    </span>
-                  </div>
-                </div>
-
-                {/* Speed pills (row 2 centered on mobile/9:16, inline right on desktop) */}
-                <div
-                  className={`flex shrink-0 items-center gap-1 ${
-                    isCompact ? 'justify-center border-t border-on-surface/10 pt-1.5' : ''
-                  }`}
-                  role="group"
-                  aria-label="Playback speed"
-                >
-                  {SPEEDS.map((sp) => (
-                    <button
-                      key={sp}
-                      onClick={() => setSpeed(sp)}
-                      aria-pressed={speed === sp}
-                      className={`rounded-full px-2.5 py-1 font-mono-tech text-[11px] font-medium transition sm:text-[12px] ${
-                        speed === sp
-                          ? 'bg-primary text-on-primary'
-                          : 'text-on-surface-variant hover:text-on-surface'
-                      }`}
-                    >
-                      {sp}×
-                    </button>
-                  ))}
-                </div>
-              </div>
-            </nav>
+            </div>
           </>
         )}
       </div>
